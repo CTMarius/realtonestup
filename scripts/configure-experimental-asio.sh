@@ -78,7 +78,8 @@ ensure_dependencies() {
         wine32-tools:i386 libwine-dev:i386 libjack-jackd2-dev:i386
     )
 
-    if command -v winegcc >/dev/null && pkg-config --exists jack; then
+    if command -v winegcc >/dev/null && command -v winebuild >/dev/null \
+        && [[ -f /usr/include/jack/jack.h ]]; then
         return
     fi
     if [[ $INSTALL_DEPS -ne 1 ]]; then
