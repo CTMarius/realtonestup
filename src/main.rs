@@ -32,7 +32,7 @@ fn build_ui(app: &Application) {
     let report = TextBuffer::new(None);
     report.set_text(&collect_diagnosis().render());
 
-    let status = Label::new(Some("Read-only system diagnostic"));
+    let status = Label::new(Some("Read-only diagnostic and capture validation"));
     status.add_css_class("title-3");
     status.set_xalign(0.0);
 
@@ -42,9 +42,20 @@ fn build_ui(app: &Application) {
         report_for_refresh.set_text(&collect_diagnosis().render());
     });
 
+    let capture_test = Button::with_label("Test cable capture");
+    let report_for_capture = report.clone();
+    capture_test.connect_clicked(move |_| {
+        report_for_capture.set_text(&format!(
+            "{}\n\nCapture test\n{}",
+            collect_diagnosis().render(),
+            test_realtone_capture()
+        ));
+    });
+
     let header = HeaderBar::new();
     header.set_title_widget(Some(&Label::new(Some("RealTone Setup"))));
     header.pack_end(&refresh);
+    header.pack_end(&capture_test);
 
     let text_view = TextView::with_buffer(&report);
     text_view.set_editable(false);
@@ -149,7 +160,7 @@ fn collect_diagnosis() -> Diagnosis {
     } else if bottle_paths.is_empty() {
         "The cable is available. Install or create a Bottles gaming bottle; this app can attach a profile later.".to_owned()
     } else {
-        "The cable and at least one bottle are available. The next milestone will add a test-capture step before any configuration is applied.".to_owned()
+        "The cable and at least one bottle are available. Run “Test cable capture” before any configuration is applied.".to_owned()
     };
 
     Diagnosis {
@@ -188,6 +199,53 @@ fn find_realtone_usb(lsusb: &str) -> Option<&str> {
 
 fn find_realtone_alsa_card() -> Option<String> {
     find_realtone_alsa_card_in(Path::new("/sys/class/sound"))
+}
+
+fn test_realtone_capture() -> String {
+    let Some(card_id) = find_realtone_alsa_card() else {
+        return "Cannot test capture: no RealTone ALSA device is mapped. Connect the cable and refresh."
+            .to_owned();
+    };
+    let device = capture_device_name(&card_id);
+    let output = Command::new("arecord")
+        .args([
+            "-D",
+            &device,
+            "-f",
+            "S16_LE",
+            "-r",
+            "48000",
+            "-c",
+            "1",
+            "-d",
+            "1",
+            "-t",
+            "raw",
+            "/dev/null",
+        ])
+        .output();
+
+    match output {
+        Ok(output) if output.status.success() => format!(
+            "Success: captured one second from {device} at 48 kHz, 16-bit mono. No audio file or configuration was created."
+        ),
+        Ok(output) => {
+            let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            format!(
+                "Capture failed for {device}. The device may be held by PipeWire or another application.\n{}",
+                if error.is_empty() {
+                    "arecord returned a non-zero status without diagnostic output."
+                } else {
+                    &error
+                }
+            )
+        }
+        Err(error) => format!("Could not start arecord for {device}: {error}"),
+    }
+}
+
+fn capture_device_name(card_id: &str) -> String {
+    format!("hw:CARD={card_id},DEV=0")
 }
 
 fn find_realtone_alsa_card_in(sound_class: &Path) -> Option<String> {
@@ -344,7 +402,8 @@ fn home_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_audio_server, find_realtone_alsa_card_in, find_realtone_usb, read_runner,
+        capture_device_name, classify_audio_server, find_realtone_alsa_card_in, find_realtone_usb,
+        read_runner,
     };
     use std::{fs, path::PathBuf};
 
@@ -364,6 +423,14 @@ mod tests {
     fn detects_pipewire_from_pactl() {
         let report = "Server Name: PulseAudio (on PipeWire 1.0.5)";
         assert!(classify_audio_server(report).contains("PipeWire"));
+    }
+
+    #[test]
+    fn uses_a_stable_alsa_card_address() {
+        assert_eq!(
+            capture_device_name("Adapter"),
+            "hw:CARD=Adapter,DEV=0".to_owned()
+        );
     }
 
     #[test]
