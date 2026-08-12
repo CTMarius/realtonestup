@@ -1,4 +1,8 @@
-use std::{env, fs, path::PathBuf, process::Command};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 #[cfg(feature = "gui")]
 use gtk::{
@@ -106,17 +110,26 @@ fn collect_diagnosis() -> Diagnosis {
     let audio_server = classify_audio_server(&pactl_info);
     let lsusb = command_output("lsusb", []);
     let cable_line = find_realtone_usb(&lsusb);
+    let alsa_card = find_realtone_alsa_card();
     let arecord = command_output("arecord", ["-l"]);
     let bottle_paths = discover_bottles();
     let bottles = summarize_bottles(&bottle_paths);
     let existing_asoundrc = home_dir().join(".asoundrc");
 
-    let realtone = match cable_line {
-        Some(line) => format!(
-            "Detected USB device {}.\n{}\nThe next version will validate its stable ALSA card ID and capture format.",
+    let realtone = match (cable_line, alsa_card.as_deref()) {
+        (Some(line), Some(card_id)) => format!(
+            "Detected USB device {}.\n{}\nMapped through sysfs to stable ALSA device hw:CARD={card_id},DEV=0.",
             REALTONE_USB_ID, line
         ),
-        None => format!(
+        (Some(line), None) => format!(
+            "Detected USB device {}.\n{}\nThe cable has not exposed a matching ALSA card yet. Reconnect it and refresh before setup.",
+            REALTONE_USB_ID, line
+        ),
+        (None, Some(card_id)) => format!(
+            "Mapped a RealTone ALSA card to hw:CARD={card_id},DEV=0, but lsusb did not report {}. Setup remains disabled until both checks agree.",
+            REALTONE_USB_ID
+        ),
+        (None, None) => format!(
             "Not detected. Connect a RealTone cable (USB ID {}) and refresh.\nNo generic USB audio device is treated as a RealTone cable.",
             REALTONE_USB_ID
         ),
@@ -131,7 +144,7 @@ fn collect_diagnosis() -> Diagnosis {
         "No user ALSA override was found.".to_owned()
     };
 
-    let next_step = if cable_line.is_none() {
+    let next_step = if cable_line.is_none() || alsa_card.is_none() {
         "Connect the RealTone cable. Setup actions remain disabled until its VID:PID and ALSA capture profile are verified.".to_owned()
     } else if bottle_paths.is_empty() {
         "The cable is available. Install or create a Bottles gaming bottle; this app can attach a profile later.".to_owned()
@@ -171,6 +184,52 @@ fn find_realtone_usb(lsusb: &str) -> Option<&str> {
     lsusb
         .lines()
         .find(|line| line.to_ascii_lowercase().contains(REALTONE_USB_ID))
+}
+
+fn find_realtone_alsa_card() -> Option<String> {
+    find_realtone_alsa_card_in(Path::new("/sys/class/sound"))
+}
+
+fn find_realtone_alsa_card_in(sound_class: &Path) -> Option<String> {
+    let cards = fs::read_dir(sound_class).ok()?;
+    for card in cards.flatten() {
+        let card_path = card.path();
+        let is_card = card_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("card"));
+        if !is_card || !has_realtone_usb_parent(&card_path) {
+            continue;
+        }
+
+        if let Some(card_id) = read_trimmed(card_path.join("id")) {
+            return Some(card_id);
+        }
+    }
+    None
+}
+
+fn has_realtone_usb_parent(card_path: &Path) -> bool {
+    let Some(device) = card_path.join("device").canonicalize().ok() else {
+        return false;
+    };
+
+    device.ancestors().any(|ancestor| {
+        let vendor = read_trimmed(ancestor.join("idVendor"));
+        let product = read_trimmed(ancestor.join("idProduct"));
+        matches!(
+            (vendor.as_deref(), product.as_deref()),
+            (Some(vendor), Some(product))
+                if vendor.eq_ignore_ascii_case("12ba") && product.eq_ignore_ascii_case("00ff")
+        )
+    })
+}
+
+fn read_trimmed(path: PathBuf) -> Option<String> {
+    fs::read_to_string(path)
+        .ok()
+        .map(|contents| contents.trim().to_owned())
+        .filter(|contents| !contents.is_empty())
 }
 
 fn summarize_command(output: &str, empty_message: &str) -> String {
@@ -284,7 +343,9 @@ fn home_dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_audio_server, find_realtone_usb, read_runner};
+    use super::{
+        classify_audio_server, find_realtone_alsa_card_in, find_realtone_usb, read_runner,
+    };
     use std::{fs, path::PathBuf};
 
     #[test]
@@ -322,5 +383,28 @@ mod tests {
         );
 
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn maps_realtone_usb_to_its_stable_alsa_card_id() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("realtone-sysfs-test-{}", std::process::id()));
+        let card = root.join("class/sound/card7");
+        let usb_device = root.join("devices/1-2");
+        fs::create_dir_all(usb_device.join("sound/card7")).unwrap();
+        fs::create_dir_all(&card).unwrap();
+        fs::write(card.join("id"), "Rocksmith\n").unwrap();
+        fs::write(usb_device.join("idVendor"), "12BA\n").unwrap();
+        fs::write(usb_device.join("idProduct"), "00FF\n").unwrap();
+        symlink(usb_device.join("sound/card7"), card.join("device")).unwrap();
+
+        assert_eq!(
+            find_realtone_alsa_card_in(&root.join("class/sound")),
+            Some("Rocksmith".to_owned())
+        );
+
+        fs::remove_dir_all(root).unwrap();
     }
 }
