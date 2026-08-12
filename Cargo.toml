@@ -1,0 +1,11 @@
+[package]
+name = "realtone-setup"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = []
+gui = ["dep:gtk"]
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.10", optional = true }

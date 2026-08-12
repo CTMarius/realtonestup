@@ -1,33 +1,33 @@
 # RealTone Setup
 
-This repository contains a setup script to configure Rocksmith's RealTone Cable for use with Wine/Bottles on Linux (specifically tested on Lubuntu).
+RealTone Setup is a safe desktop assistant for using the Rocksmith RealTone Cable with Wine and Bottles on Linux.
 
-## What it does
+## Current milestone
 
-The `rocksmith-wine-setup.sh` script automates the configuration of:
+The Rust/GTK application is currently a **read-only diagnostic**. It reports:
 
-- Detecting the RealTone Cable USB device
-- Configuring PulseAudio for low-latency audio with the RealTone Cable as source
-- Setting up ALSA passthrough
-- Configuring Wine registry in the Bottles prefix for audio
-- Patching Rocksmith.ini inside the bottle
-- Setting udev rules for non-root access to the cable
+- Whether PipeWire or PulseAudio compatibility is active
+- The RealTone cable, strictly identified by USB ID `12ba:00ff`
+- ALSA capture devices
+- Flatpak and native Bottles prefixes
+- Existing ALSA configuration that later steps must preserve
 
-## Prerequisites
+It does not change ALSA, PipeWire, Wine, Bottles, udev, or package configuration.
 
-- Lubuntu (or similar Ubuntu-based distro) with PulseAudio
-- Bottles (Flatpak or native installation)
-- Rocksmith installed in a Wine bottle
-- RealTone Cable plugged in
+## Run
 
-## Usage
+The read-only diagnostic also works in a terminal:
 
-1. Make the script executable: `chmod +x rocksmith-wine-setup.sh`
-2. Run the script: `./rocksmith-wine-setup.sh`
-3. Follow the prompts to select your bottle.
+```bash
+cargo run
+```
 
-## Requirements
+For the GTK interface, install the GTK 4 development headers, then run:
 
-The script will install necessary packages: pulseaudio, pavucontrol, alsa-utils, libasound2-plugins, winbind.
+```bash
+cargo run --features gui
+```
 
-Run as normal user, not root.
+## Legacy script
+
+`legacy/rocksmith-wine-setup.sh` is retained as research context only. It targets a legacy PulseAudio workflow and must not be run on a PipeWire system without the redesign work tracked in this application.
