@@ -79,7 +79,8 @@ ensure_dependencies() {
     )
 
     if command -v winegcc >/dev/null && command -v winebuild >/dev/null \
-        && [[ -f /usr/include/jack/jack.h ]]; then
+        && [[ -f /usr/include/jack/jack.h ]] \
+        && [[ -f /usr/include/wine/wine/windows/objbase.h ]]; then
         return
     fi
     if [[ $INSTALL_DEPS -ne 1 ]]; then
@@ -130,7 +131,8 @@ build_wineasio() {
     rm -rf "$BUILD_ROOT/source"
     mkdir -p "$BUILD_ROOT"
     git clone --depth 1 --branch v1.3.0 https://github.com/wineasio/wineasio.git "$BUILD_ROOT/source"
-    make -C "$BUILD_ROOT/source" 32
+    make -C "$BUILD_ROOT/source" 32 \
+        INCLUDE_PATH="-I/usr/include/wine -I/usr/include/wine/wine/windows"
 
     require_file "$BUILD_ROOT/source/build32/wineasio32.dll"
     require_file "$BUILD_ROOT/source/build32/wineasio32.dll.so"
@@ -148,7 +150,8 @@ install_wineasio() {
     bottles edit -b "$BOTTLE_NAME" --env-var WINEASIO_CONNECT_TO_HARDWARE=1
     bottles edit -b "$BOTTLE_NAME" --env-var WINEASIO_NUMBER_INPUTS=2
     bottles edit -b "$BOTTLE_NAME" --env-var WINEASIO_NUMBER_OUTPUTS=2
-    bottles shell -b "$BOTTLE_NAME" -i 'C: && cd \windows\syswow64 && regsvr32 wineasio32.dll'
+    timeout 60s flatpak run --command=bottles-cli "$APP_ID" shell -b "$BOTTLE_NAME" \
+        -i 'regsvr32 C:\windows\syswow64\wineasio32.dll'
 }
 
 install_rs_asio() {
