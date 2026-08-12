@@ -345,8 +345,9 @@ fn find_rocksmith_targets() -> Vec<RocksmithTarget> {
 
 fn render_raw_alsa_plan(card_id: &str, target: &RocksmithTarget) -> String {
     let device = capture_device_name(card_id);
+    let output_device = alsa_output_device(target);
     format!(
-        "Target bottle: {bottle} ({runner})\nGame: {game}\nInput device: {device}\n\nPlanned bottle-scoped changes:\n1. Use Bottles CLI to set HKCU\\Software\\Wine\\Drivers\\Audio = alsa.\n2. Set HKCU\\Software\\Wine\\Drivers\\winealsa.drv\\ALSAInputDevices to {device} as REG_MULTI_SZ.\n3. Set HKCU\\Software\\Wine\\Drivers\\winealsa.drv\\ALSAOutputDevices to default as REG_MULTI_SZ.\n4. Show a separate Rocksmith.ini diff before editing game settings.\n\nNot changed by this plan: PipeWire/WirePlumber, ~/.asoundrc, udev rules, PulseAudio configuration, installed packages, or the selected bottle until you explicitly apply a reviewed change.",
+        "Target bottle: {bottle} ({runner})\nGame: {game}\nInput device: {device}\nPlayback device: {output_device}\n\nPlanned bottle-scoped changes:\n1. Use Bottles' Wine shell to set HKCU\\Software\\Wine\\Drivers\\Audio = alsa.\n2. Set HKCU\\Software\\Wine\\Drivers\\winealsa.drv\\ALSAInputDevices to {device} as REG_MULTI_SZ.\n3. Set HKCU\\Software\\Wine\\Drivers\\winealsa.drv\\ALSAOutputDevices to {output_device} as REG_MULTI_SZ.\n4. Show a separate Rocksmith.ini diff before editing game settings.\n\nNot changed by this plan: PipeWire/WirePlumber, ~/.asoundrc, udev rules, PulseAudio configuration, installed packages, or the selected bottle until you explicitly apply a reviewed change.",
         bottle = target.bottle_name,
         runner = target.runner,
         game = target.executable,
@@ -372,6 +373,7 @@ fn apply_raw_alsa_setup() -> String {
         }
     };
     let device = capture_device_name(&card_id);
+    let output_device = alsa_output_device(target);
     let changes = [
         (r"HKCU\Software\Wine\Drivers", "Audio", "alsa", "REG_SZ"),
         (
@@ -383,7 +385,7 @@ fn apply_raw_alsa_setup() -> String {
         (
             r"HKCU\Software\Wine\Drivers\winealsa.drv",
             "ALSAOutputDevices",
-            "default",
+            output_device,
             "REG_MULTI_SZ",
         ),
     ];
@@ -402,6 +404,10 @@ fn apply_raw_alsa_setup() -> String {
         target.bottle_name,
         backup.display()
     )
+}
+
+fn alsa_output_device(target: &RocksmithTarget) -> &'static str {
+    if target.flatpak { "pulse" } else { "default" }
 }
 
 fn backup_registry(target: &RocksmithTarget) -> Result<PathBuf, String> {
@@ -431,6 +437,8 @@ fn set_bottles_registry_value(
     data: &str,
     value_type: &str,
 ) -> Result<(), String> {
+    let registry_command =
+        format!(r#"reg add "{key}" /v "{value}" /t {value_type} /d "{data}" /f"#);
     let mut command = if target.flatpak {
         let mut command = Command::new("flatpak");
         command.args(["run", "--command=bottles-cli", "com.usebottles.bottles"]);
@@ -439,20 +447,7 @@ fn set_bottles_registry_value(
         Command::new("bottles-cli")
     };
     let output = command
-        .args([
-            "reg",
-            "add",
-            "-b",
-            &target.bottle_name,
-            "-k",
-            key,
-            "-v",
-            value,
-            "-d",
-            data,
-            "-t",
-            value_type,
-        ])
+        .args(["shell", "-b", &target.bottle_name, "-i", &registry_command])
         .output()
         .map_err(|error| error.to_string())?;
     if output.status.success() {
@@ -673,6 +668,7 @@ mod tests {
 
         assert!(plan.contains("hw:CARD=Adapter,DEV=0"));
         assert!(plan.contains("Target bottle: Rocksmith"));
+        assert!(plan.contains("Playback device: pulse"));
         assert!(plan.contains("Not changed by this plan: PipeWire/WirePlumber"));
     }
 
