@@ -2,12 +2,14 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(feature = "gui")]
 use gtk::{
-    Application, ApplicationWindow, Box as GtkBox, Button, HeaderBar, Label, Orientation,
-    ScrolledWindow, TextBuffer, TextView, WrapMode, glib, prelude::*,
+    Application, ApplicationWindow, Box as GtkBox, Button, ButtonsType, HeaderBar, Label,
+    MessageDialog, Orientation, ResponseType, ScrolledWindow, TextBuffer, TextView, WrapMode, glib,
+    prelude::*,
 };
 
 #[cfg(feature = "gui")]
@@ -62,11 +64,14 @@ fn build_ui(app: &Application) {
         ));
     });
 
+    let apply_setup = Button::with_label("Apply Raw ALSA setup");
+
     let header = HeaderBar::new();
     header.set_title_widget(Some(&Label::new(Some("RealTone Setup"))));
     header.pack_end(&refresh);
     header.pack_end(&capture_test);
     header.pack_end(&setup_preview);
+    header.pack_end(&apply_setup);
 
     let text_view = TextView::with_buffer(&report);
     text_view.set_editable(false);
@@ -100,6 +105,36 @@ fn build_ui(app: &Application) {
         .child(&content)
         .build();
     window.set_titlebar(Some(&header));
+
+    let window_for_apply = window.clone();
+    let report_for_apply = report.clone();
+    apply_setup.connect_clicked(move |_| {
+        let dialog = MessageDialog::builder()
+            .transient_for(&window_for_apply)
+            .modal(true)
+            .buttons(ButtonsType::None)
+            .text("Apply Raw ALSA setup to the selected Rocksmith bottle?")
+            .secondary_text(
+                "This creates a backup of the bottle’s user.reg, then configures only Wine’s ALSA driver and device lists. It does not modify PipeWire, global ALSA, udev, or Rocksmith.ini.",
+            )
+            .build();
+        dialog.add_button("Cancel", ResponseType::Cancel);
+        dialog.add_button("Apply", ResponseType::Accept);
+
+        let report_for_response = report_for_apply.clone();
+        dialog.connect_response(move |dialog, response| {
+            if response == ResponseType::Accept {
+                report_for_response.set_text(&format!(
+                    "{}\n\nRaw ALSA setup\n{}",
+                    collect_diagnosis().render(),
+                    apply_raw_alsa_setup()
+                ));
+            }
+            dialog.close();
+        });
+        dialog.show();
+    });
+
     window.present();
 }
 
@@ -264,6 +299,8 @@ struct RocksmithTarget {
     bottle_name: String,
     runner: String,
     executable: String,
+    prefix: PathBuf,
+    flatpak: bool,
 }
 
 fn raw_alsa_setup_preview() -> String {
@@ -299,6 +336,8 @@ fn find_rocksmith_targets() -> Vec<RocksmithTarget> {
                 bottle_name,
                 runner,
                 executable,
+                flatpak: is_flatpak_bottle(&path),
+                prefix: path,
             })
         })
         .collect()
@@ -312,6 +351,127 @@ fn render_raw_alsa_plan(card_id: &str, target: &RocksmithTarget) -> String {
         runner = target.runner,
         game = target.executable,
     )
+}
+
+fn apply_raw_alsa_setup() -> String {
+    let Some(card_id) = find_realtone_alsa_card() else {
+        return "No changes applied: the RealTone cable is not mapped to ALSA.".to_owned();
+    };
+    let targets = find_rocksmith_targets();
+    let [target] = targets.as_slice() else {
+        return format!(
+            "No changes applied: expected exactly one Rocksmith bottle, found {}. Review the setup preview.",
+            targets.len()
+        );
+    };
+
+    let backup = match backup_registry(target) {
+        Ok(backup) => backup,
+        Err(error) => {
+            return format!("No changes applied: could not back up the Wine registry: {error}");
+        }
+    };
+    let device = capture_device_name(&card_id);
+    let changes = [
+        (r"HKCU\Software\Wine\Drivers", "Audio", "alsa", "REG_SZ"),
+        (
+            r"HKCU\Software\Wine\Drivers\winealsa.drv",
+            "ALSAInputDevices",
+            device.as_str(),
+            "REG_MULTI_SZ",
+        ),
+        (
+            r"HKCU\Software\Wine\Drivers\winealsa.drv",
+            "ALSAOutputDevices",
+            "default",
+            "REG_MULTI_SZ",
+        ),
+    ];
+
+    for (key, value, data, value_type) in changes {
+        if let Err(error) = set_bottles_registry_value(target, key, value, data, value_type) {
+            return format!(
+                "Setup stopped after creating registry backup at {}.\nThe failed value was {key}\\{value}: {error}\nSome earlier values may have been applied; do not launch the game until this is resolved.",
+                backup.display()
+            );
+        }
+    }
+
+    format!(
+        "Applied Wine ALSA settings to bottle “{}”.\nBackup: {}\nInput: {device}\nOutput: default\n\nRocksmith.ini, PipeWire/WirePlumber, global ALSA, udev, and packages were not modified.",
+        target.bottle_name,
+        backup.display()
+    )
+}
+
+fn backup_registry(target: &RocksmithTarget) -> Result<PathBuf, String> {
+    let registry = target.prefix.join("user.reg");
+    if !registry.is_file() {
+        return Err(format!("{} does not exist", registry.display()));
+    }
+
+    let backup_dir = config_dir()
+        .join("realtone-setup")
+        .join("backups")
+        .join(&target.bottle_name);
+    fs::create_dir_all(&backup_dir).map_err(|error| error.to_string())?;
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_secs();
+    let backup = backup_dir.join(format!("user.reg.{timestamp}.bak"));
+    fs::copy(registry, &backup).map_err(|error| error.to_string())?;
+    Ok(backup)
+}
+
+fn set_bottles_registry_value(
+    target: &RocksmithTarget,
+    key: &str,
+    value: &str,
+    data: &str,
+    value_type: &str,
+) -> Result<(), String> {
+    let mut command = if target.flatpak {
+        let mut command = Command::new("flatpak");
+        command.args(["run", "--command=bottles-cli", "com.usebottles.bottles"]);
+        command
+    } else {
+        Command::new("bottles-cli")
+    };
+    let output = command
+        .args([
+            "reg",
+            "add",
+            "-b",
+            &target.bottle_name,
+            "-k",
+            key,
+            "-v",
+            value,
+            "-d",
+            data,
+            "-t",
+            value_type,
+        ])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Err(if stderr.is_empty() { stdout } else { stderr })
+}
+
+fn is_flatpak_bottle(path: &Path) -> bool {
+    path.starts_with(home_dir().join(".var/app/com.usebottles.bottles"))
+}
+
+fn config_dir() -> PathBuf {
+    env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"))
 }
 
 fn find_realtone_alsa_card_in(sound_class: &Path) -> Option<String> {
@@ -505,6 +665,8 @@ mod tests {
             bottle_name: "Rocksmith".to_owned(),
             runner: "sys-wine-11.0".to_owned(),
             executable: "/bottles/Rocksmith/Rocksmith2014.exe".to_owned(),
+            prefix: PathBuf::from("/bottles/Rocksmith"),
+            flatpak: true,
         };
 
         let plan = render_raw_alsa_plan("Adapter", &target);
