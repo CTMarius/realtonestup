@@ -52,10 +52,21 @@ fn build_ui(app: &Application) {
         ));
     });
 
+    let setup_preview = Button::with_label("Preview Raw ALSA setup");
+    let report_for_preview = report.clone();
+    setup_preview.connect_clicked(move |_| {
+        report_for_preview.set_text(&format!(
+            "{}\n\nRaw ALSA setup preview\n{}",
+            collect_diagnosis().render(),
+            raw_alsa_setup_preview()
+        ));
+    });
+
     let header = HeaderBar::new();
     header.set_title_widget(Some(&Label::new(Some("RealTone Setup"))));
     header.pack_end(&refresh);
     header.pack_end(&capture_test);
+    header.pack_end(&setup_preview);
 
     let text_view = TextView::with_buffer(&report);
     text_view.set_editable(false);
@@ -248,6 +259,61 @@ fn capture_device_name(card_id: &str) -> String {
     format!("hw:CARD={card_id},DEV=0")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RocksmithTarget {
+    bottle_name: String,
+    runner: String,
+    executable: String,
+}
+
+fn raw_alsa_setup_preview() -> String {
+    let Some(card_id) = find_realtone_alsa_card() else {
+        return "Cannot create a setup plan: the RealTone cable is not mapped to ALSA.".to_owned();
+    };
+
+    let targets = find_rocksmith_targets();
+    match targets.as_slice() {
+        [] => "Cannot create a setup plan: no Rocksmith2014.exe was found in a Bottles prefix."
+            .to_owned(),
+        [target] => render_raw_alsa_plan(&card_id, target),
+        _ => format!(
+            "Cannot select a bottle automatically because multiple Rocksmith installs were found:\n{}\n\nA future selection step will require you to choose one.",
+            targets
+                .iter()
+                .map(|target| format!("- {} ({})", target.bottle_name, target.executable))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    }
+}
+
+fn find_rocksmith_targets() -> Vec<RocksmithTarget> {
+    discover_bottles()
+        .into_iter()
+        .filter_map(|bottle| {
+            let path = PathBuf::from(bottle);
+            let executable = find_rocksmith_executable(&path)?;
+            let bottle_name = path.file_name()?.to_str()?.to_owned();
+            let runner = read_runner(&path).unwrap_or_else(|| "unknown runner".to_owned());
+            Some(RocksmithTarget {
+                bottle_name,
+                runner,
+                executable,
+            })
+        })
+        .collect()
+}
+
+fn render_raw_alsa_plan(card_id: &str, target: &RocksmithTarget) -> String {
+    let device = capture_device_name(card_id);
+    format!(
+        "Target bottle: {bottle} ({runner})\nGame: {game}\nInput device: {device}\n\nPlanned bottle-scoped changes:\n1. Use Bottles CLI to set HKCU\\Software\\Wine\\Drivers\\Audio = alsa.\n2. Set HKCU\\Software\\Wine\\Drivers\\winealsa.drv\\ALSAInputDevices to {device} as REG_MULTI_SZ.\n3. Set HKCU\\Software\\Wine\\Drivers\\winealsa.drv\\ALSAOutputDevices to default as REG_MULTI_SZ.\n4. Show a separate Rocksmith.ini diff before editing game settings.\n\nNot changed by this plan: PipeWire/WirePlumber, ~/.asoundrc, udev rules, PulseAudio configuration, installed packages, or the selected bottle until you explicitly apply a reviewed change.",
+        bottle = target.bottle_name,
+        runner = target.runner,
+        game = target.executable,
+    )
+}
+
 fn find_realtone_alsa_card_in(sound_class: &Path) -> Option<String> {
     let cards = fs::read_dir(sound_class).ok()?;
     for card in cards.flatten() {
@@ -402,8 +468,8 @@ fn home_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        capture_device_name, classify_audio_server, find_realtone_alsa_card_in, find_realtone_usb,
-        read_runner,
+        RocksmithTarget, capture_device_name, classify_audio_server, find_realtone_alsa_card_in,
+        find_realtone_usb, read_runner, render_raw_alsa_plan,
     };
     use std::{fs, path::PathBuf};
 
@@ -431,6 +497,21 @@ mod tests {
             capture_device_name("Adapter"),
             "hw:CARD=Adapter,DEV=0".to_owned()
         );
+    }
+
+    #[test]
+    fn raw_alsa_plan_is_bottle_scoped() {
+        let target = RocksmithTarget {
+            bottle_name: "Rocksmith".to_owned(),
+            runner: "sys-wine-11.0".to_owned(),
+            executable: "/bottles/Rocksmith/Rocksmith2014.exe".to_owned(),
+        };
+
+        let plan = render_raw_alsa_plan("Adapter", &target);
+
+        assert!(plan.contains("hw:CARD=Adapter,DEV=0"));
+        assert!(plan.contains("Target bottle: Rocksmith"));
+        assert!(plan.contains("Not changed by this plan: PipeWire/WirePlumber"));
     }
 
     #[test]
