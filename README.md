@@ -31,3 +31,17 @@ cargo run --features gui
 ## Legacy script
 
 `legacy/rocksmith-wine-setup.sh` is retained as research context only. It targets a legacy PulseAudio workflow and must not be run on a PipeWire system without the redesign work tracked in this application.
+
+## Experimental ASIO bridge
+
+`scripts/configure-experimental-asio.sh` configures the experimental PipeWire
+JACK -> WineASIO -> RS_ASIO path for a Flatpak Bottles prefix. It is
+backup-first and defaults to preflight-only:
+
+```bash
+scripts/configure-experimental-asio.sh --bottle Rocksmith
+```
+
+Use `--apply --install-deps --install-rs-asio` only after reviewing its help
+and closing Rocksmith. RS_ASIO officially supports Steam builds; deploying it
+to another build is experimental.
